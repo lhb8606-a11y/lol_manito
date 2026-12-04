@@ -1,3 +1,24 @@
+import random
+import pandas as pd
+import streamlit as st
+
+# --- 페이지 기본 설정 ---
+st.set_page_config(
+    page_title="LoL 마니또 게임",
+    page_icon="🎮",
+    layout="centered",
+    initial_sidebar_state="collapsed",
+)
+
+# --- 기본 5인 닉네임 ---
+DEFAULT_PLAYERS = [
+    "멘탈지존",
+    "송블루",
+    "배변엔돌체라떼",
+    "체리쥬빌뤠",
+    "양학살이요",
+]
+
 # --- 모바일 최적화 CSS ---
 st.markdown(
     """
@@ -188,3 +209,398 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+# --- 완전순열(자기 자신 제외, 중복 없음) 마니또 생성 ---
+def generate_manito(players: list[str]) -> dict[str, str]:
+    if len(players) < 2:
+        return {players[0]: players[0]} if players else {}
+    targets = players[:]
+    while True:
+        random.shuffle(targets)
+        if all(p != t for p, t in zip(players, targets)):
+            return dict(zip(players, targets))
+
+
+# --- 세션 상태 초기화 ---
+def init_session():
+    defaults = {
+        "step": 1,  # 1:인원, 2:이름, 3:경기수, 4:마니또확인, 5:경기진행, 6:경기결과, 7:최종종료
+        "num_players": 5,
+        "players": DEFAULT_PLAYERS.copy(),
+        "total_games": 3,
+        "current_game": 1,
+        "current_mapping": {},
+        "checked_players": set(),
+        "viewing_player": None,
+        "reset_confirm": False,
+        "all_results": [],  # [{"game": 1, "mapping": {...}}, ...]
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+
+def start_new_round(game_num: int):
+    st.session_state.current_game = game_num
+    st.session_state.current_mapping = generate_manito(st.session_state.players)
+    st.session_state.checked_players = set()
+    st.session_state.viewing_player = None
+    st.session_state.reset_confirm = False
+    st.session_state.step = 4
+
+
+def reset_all():
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
+    init_session()
+
+
+init_session()
+
+
+# ==========================================
+# STEP 1: 참가 인원 수 선택 (1~10명)
+# ==========================================
+if st.session_state.step == 1:
+    st.markdown(
+        """
+        <div class="app-header">
+            <div class="step-badge">STEP 1 / 3</div>
+            <h2>🎮 LoL 마니또 게임</h2>
+            <p style="color: gray; font-size: 0.92rem;">참가 인원 수를 선택하세요</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    num = st.selectbox(
+        "참가 인원 (1명 ~ 10명)",
+        options=list(range(1, 11)),
+        index=st.session_state.num_players - 1,
+        format_func=lambda x: f"{x}명",
+    )
+
+    if num == 1:
+        st.warning("1명은 자기 자신을 제외한 마니또를 뽑을 수 없습니다. 2명 이상을 권장합니다.")
+
+    st.write("")
+    if st.button("다음 ➡️", type="primary"):
+        if num < 2:
+            st.error("마니또 게임을 진행하려면 최소 2명 이상이어야 합니다.")
+        else:
+            st.session_state.num_players = num
+            # 5명 선택 시 지정된 기본 5인 이름으로 자동 설정
+            if num == 5:
+                st.session_state.players = DEFAULT_PLAYERS.copy()
+            else:
+                base = DEFAULT_PLAYERS[:num]
+                while len(base) < num:
+                    base.append(f"소환사 {len(base) + 1}")
+                st.session_state.players = base
+            st.session_state.step = 2
+            st.rerun()
+
+
+# ==========================================
+# STEP 2: 참가자 이름 설정
+# ==========================================
+elif st.session_state.step == 2:
+    st.markdown(
+        f"""
+        <div class="app-header">
+            <div class="step-badge">STEP 2 / 3</div>
+            <h2>👥 소환사 이름 설정</h2>
+            <p style="color: gray; font-size: 0.92rem;">총 {st.session_state.num_players}명의 닉네임을 확인하세요</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    input_names = []
+    for i in range(st.session_state.num_players):
+        default_val = (
+            st.session_state.players[i]
+            if i < len(st.session_state.players)
+            else f"소환사 {i + 1}"
+        )
+        name = st.text_input(
+            f"참가자 {i + 1}",
+            value=default_val,
+            key=f"player_input_{i}",
+        )
+        input_names.append(name.strip())
+
+    st.write("")
+    with st.container(key="nav_actions"):
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("⬅️ 이전"):
+                st.session_state.step = 1
+                st.rerun()
+        with col2:
+            if st.button("다음 ➡️", type="primary"):
+                if any(n == "" for n in input_names):
+                    st.error("빈 이름이 있습니다. 모든 참가자 이름을 입력해주세요.")
+                elif len(set(input_names)) != len(input_names):
+                    st.error("중복된 이름이 있습니다. 서로 다른 이름을 입력해주세요.")
+                else:
+                    st.session_state.players = input_names
+                    st.session_state.step = 3
+                    st.rerun()
+
+
+# ==========================================
+# STEP 3: 경기 수 설정 (1~10경기)
+# ==========================================
+elif st.session_state.step == 3:
+    st.markdown(
+        """
+        <div class="app-header">
+            <div class="step-badge">STEP 3 / 3</div>
+            <h2>🏆 총 경기 수 설정</h2>
+            <p style="color: gray; font-size: 0.92rem;">진행할 경기 수를 선택하세요</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    games = st.selectbox(
+        "진행할 경기 수 (1경기 ~ 10경기)",
+        options=list(range(1, 11)),
+        index=st.session_state.total_games - 1,
+        format_func=lambda x: f"{x}경기",
+    )
+
+    st.info(
+        f"**참가자 ({len(st.session_state.players)}명):** "
+        + ", ".join(st.session_state.players)
+    )
+
+    st.write("")
+    with st.container(key="nav_actions"):
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("⬅️ 이전"):
+                st.session_state.step = 2
+                st.rerun()
+        with col2:
+            if st.button("게임 시작 🚀", type="primary"):
+                st.session_state.total_games = games
+                st.session_state.all_results = []
+                start_new_round(1)
+                st.rerun()
+
+
+# ==========================================
+# STEP 4: 각 경기 마니또 확인 화면
+# ==========================================
+elif st.session_state.step == 4:
+    game_no = st.session_state.current_game
+    total_games = st.session_state.total_games
+    checked_count = len(st.session_state.checked_players)
+    total_players = len(st.session_state.players)
+
+    st.markdown(
+        f"""
+        <div class="app-header">
+            <div class="step-badge">{game_no}경기 / 총 {total_games}경기</div>
+            <h2>🃏 마니또 확인</h2>
+            <p style="color: gray; font-size: 0.9rem;">
+                본인 이름을 눌러 마니또를 확인하세요 ({checked_count}/{total_players}명 완료)
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.progress(checked_count / total_players)
+
+    # 4-A. 누군가 자신의 카드를 뒤집어 보고 있는 상태
+    if st.session_state.viewing_player is not None:
+        me = st.session_state.viewing_player
+        target = st.session_state.current_mapping[me]
+
+        st.markdown(
+            f"""
+            <div class="manito-card">
+                <div class="manito-card-owner">[{me}] 님의 {game_no}경기</div>
+                <div class="manito-card-label">당신의 마니또는...</div>
+                <div class="manito-card-target">🎯 {target}</div>
+                <div class="manito-card-hint">기억했다면 아래 확인 버튼을 눌러 카드를 덮어주세요</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if st.button("확인 (카드 덮기)", type="primary"):
+            st.session_state.checked_players.add(me)
+            st.session_state.viewing_player = None
+            st.session_state.reset_confirm = False
+            st.rerun()
+
+    # 4-B. 참가자 목록에서 본인 이름을 선택하는 상태
+    else:
+        for player in st.session_state.players:
+            already_checked = player in st.session_state.checked_players
+            if already_checked:
+                st.button(
+                    f"✅ {player} (확인 완료)",
+                    key=f"pick_{player}",
+                    disabled=True,
+                )
+            else:
+                if st.button(f"🃏 {player}", key=f"pick_{player}"):
+                    st.session_state.viewing_player = player
+                    st.session_state.reset_confirm = False
+                    st.rerun()
+
+        st.divider()
+
+        # 하단 좌(빨간 리셋) / 우(초록 확인 완료)
+        all_checked = checked_count == total_players
+
+        with st.container(key="bottom_actions"):
+            col_left, col_right = st.columns(2)
+
+            with col_left:
+                reset_label = (
+                    "⚠️ 한번 더 클릭!"
+                    if st.session_state.reset_confirm
+                    else "🔄 리셋"
+                )
+                if st.button(reset_label, key="btn_reset"):
+                    if st.session_state.reset_confirm:
+                        # 2번째 클릭: 현재 경기 마니또 재추첨 및 확인 상태 초기화
+                        start_new_round(game_no)
+                        st.rerun()
+                    else:
+                        # 1번째 클릭: 실수 방지용 확인 대기
+                        st.session_state.reset_confirm = True
+                        st.rerun()
+
+            with col_right:
+                if st.button(
+                    "✅ 마니또 확인 완료",
+                    key="btn_complete",
+                    disabled=not all_checked,
+                ):
+                    st.session_state.reset_confirm = False
+                    st.session_state.step = 5
+                    st.rerun()
+
+        if st.session_state.reset_confirm:
+            st.caption("⚠️ 리셋을 한 번 더 누르면 이번 경기 마니또가 초기화 및 재추첨됩니다.")
+
+
+# ==========================================
+# STEP 5: 경기 진행 중 화면 (아무것도 표시 안 함 + 종료 버튼)
+# ==========================================
+elif st.session_state.step == 5:
+    game_no = st.session_state.current_game
+    total_games = st.session_state.total_games
+
+    st.markdown(
+        f"""
+        <div class="app-header">
+            <div class="step-badge">{game_no}경기 / 총 {total_games}경기</div>
+        </div>
+        <div class="ingame-box">
+            <div class="ingame-title">⚔️ {game_no}경기 진행 중</div>
+            <div class="ingame-sub">
+                경기가 끝난 후 아래 종료 버튼을 눌러<br>마니또 결과를 확인하세요.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if st.button("🏁 종료", type="primary"):
+        st.session_state.all_results.append(
+            {
+                "game": game_no,
+                "mapping": st.session_state.current_mapping.copy(),
+            }
+        )
+        st.session_state.step = 6
+        st.rerun()
+
+
+# ==========================================
+# STEP 6: 해당 경기 결과 표
+# ==========================================
+elif st.session_state.step == 6:
+    game_no = st.session_state.current_game
+    total_games = st.session_state.total_games
+    mapping = st.session_state.current_mapping
+
+    st.markdown(
+        f"""
+        <div class="app-header">
+            <div class="step-badge">{game_no}경기 / 총 {total_games}경기</div>
+            <h2>📋 {game_no}경기 마니또 결과</h2>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    df = pd.DataFrame(
+        [{"참가자": k, "마니또 상대": v} for k, v in mapping.items()]
+    )
+    st.dataframe(df, use_container_width=True, hide_index=True)
+
+    st.write("")
+    if game_no < total_games:
+        if st.button(f"➡️ 다음 경기 ({game_no + 1}경기 시작)", type="primary"):
+            start_new_round(game_no + 1)
+            st.rerun()
+    else:
+        if st.button("🎉 최종 결과 보기", type="primary"):
+            st.session_state.step = 7
+            st.rerun()
+
+
+# ==========================================
+# STEP 7: 모든 경기 종료 및 전체 결과표
+# ==========================================
+elif st.session_state.step == 7:
+    st.balloons()
+    st.markdown(
+        """
+        <div class="app-header">
+            <div class="step-badge">ALL CLEAR</div>
+            <h2>🎉 마니또 게임 종료!</h2>
+            <p style="color: gray; font-size: 0.92rem;">모든 경기의 마니또 결과표입니다</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # 1) 한눈에 보는 전체 경기 통합 표 (행: 참가자, 열: 1경기 ~ N경기)
+    summary_rows = []
+    for player in st.session_state.players:
+        row = {"참가자": player}
+        for res in st.session_state.all_results:
+            row[f"{res['game']}경기"] = res["mapping"].get(player, "-")
+        summary_rows.append(row)
+
+    st.subheader("📊 전체 경기 요약표")
+    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+
+    # 2) 경기별 상세 결과 (1경기 사람-상대방 형식)
+    st.subheader("📑 경기별 상세 결과")
+    for res in st.session_state.all_results:
+        g_no = res["game"]
+        with st.expander(f"{g_no}경기 결과 보기", expanded=True):
+            detail_df = pd.DataFrame(
+                [
+                    {"경기": f"{g_no}경기", "참가자": k, "마니또 상대": v}
+                    for k, v in res["mapping"].items()
+                ]
+            )
+            st.dataframe(detail_df, use_container_width=True, hide_index=True)
+
+    st.write("")
+    if st.button("🔄 새 게임 시작하기", type="primary"):
+        reset_all()
+        st.rerun()
