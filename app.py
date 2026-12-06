@@ -1,3 +1,5 @@
+import json
+import os
 import random
 import pandas as pd
 import streamlit as st
@@ -10,7 +12,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# --- 기본 5인 닉네임 ---
+# --- 기본 5인 닉네임 및 저장 파일 경로 ---
 DEFAULT_PLAYERS = [
     "멘탈지존",
     "송블루",
@@ -18,6 +20,7 @@ DEFAULT_PLAYERS = [
     "체리쥬빌뤠",
     "양학살이요",
 ]
+STATE_FILE = "manito_state.json"
 
 # --- 모바일 최적화 CSS ---
 st.markdown(
@@ -211,6 +214,43 @@ st.markdown(
 )
 
 
+# --- 상태 자동 저장 / 불러오기 ---
+def save_state():
+    data = {
+        "step": st.session_state.step,
+        "num_players": st.session_state.num_players,
+        "players": st.session_state.players,
+        "total_games": st.session_state.total_games,
+        "current_game": st.session_state.current_game,
+        "current_mapping": st.session_state.current_mapping,
+        "checked_players": list(st.session_state.checked_players),
+        "all_results": st.session_state.all_results,
+    }
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def load_state() -> dict | None:
+    if not os.path.exists(STATE_FILE):
+        return None
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def clear_saved_state():
+    if os.path.exists(STATE_FILE):
+        try:
+            os.remove(STATE_FILE)
+        except Exception:
+            pass
+
+
 # --- 완전순열(자기 자신 제외 + 직전 경기 마니또 제외) 생성 ---
 def generate_manito(
     players: list[str],
@@ -220,7 +260,6 @@ def generate_manito(
         return {players[0]: players[0]} if players else {}
 
     targets = players[:]
-    # 3명 이상이고 직전 경기 기록이 있을 때만 연속 중복 방지 적용
     avoid_prev = bool(prev_mapping) and len(players) >= 3
 
     for _ in range(10000):
@@ -231,34 +270,44 @@ def generate_manito(
         ):
             return dict(zip(players, targets))
 
-    # 예외 상황 대비 기본 완전순열 폴백
     while True:
         random.shuffle(targets)
         if all(p != t for p, t in zip(players, targets)):
             return dict(zip(players, targets))
 
 
-# --- 세션 상태 초기화 ---
+# --- 세션 상태 초기화 (저장된 데이터가 있으면 자동 복구) ---
 def init_session():
-    defaults = {
-        "step": 1,  # 1:인원, 2:이름, 3:경기수, 4:마니또확인, 5:경기진행, 6:경기결과, 7:최종종료
-        "num_players": 5,
-        "players": DEFAULT_PLAYERS.copy(),
-        "total_games": 3,
-        "current_game": 1,
-        "current_mapping": {},
-        "checked_players": set(),
-        "viewing_player": None,
-        "reset_confirm": False,
-        "all_results": [],  # [{"game": 1, "mapping": {...}}, ...]
-    }
-    for k, v in defaults.items():
-        if k not in st.session_state:
-            st.session_state[k] = v
+    if "initialized" in st.session_state:
+        return
+
+    saved = load_state()
+    if saved:
+        st.session_state.step = saved.get("step", 1)
+        st.session_state.num_players = saved.get("num_players", 5)
+        st.session_state.players = saved.get("players", DEFAULT_PLAYERS.copy())
+        st.session_state.total_games = saved.get("total_games", 3)
+        st.session_state.current_game = saved.get("current_game", 1)
+        st.session_state.current_mapping = saved.get("current_mapping", {})
+        st.session_state.checked_players = set(saved.get("checked_players", []))
+        st.session_state.all_results = saved.get("all_results", [])
+    else:
+        st.session_state.step = 1
+        st.session_state.num_players = 5
+        st.session_state.players = DEFAULT_PLAYERS.copy()
+        st.session_state.total_games = 3
+        st.session_state.current_game = 1
+        st.session_state.current_mapping = {}
+        st.session_state.checked_players = set()
+        st.session_state.all_results = []
+
+    # 보안상 카드가 열려있던 상태는 복구하지 않고 닫힌 상태로 시작
+    st.session_state.viewing_player = None
+    st.session_state.reset_confirm = False
+    st.session_state.initialized = True
 
 
 def start_new_round(game_num: int):
-    # 직전 완료된 경기의 마니또 매핑 가져오기 (1경기면 None)
     prev_mapping = None
     if game_num > 1 and st.session_state.all_results:
         prev_mapping = st.session_state.all_results[-1]["mapping"]
@@ -271,9 +320,11 @@ def start_new_round(game_num: int):
     st.session_state.viewing_player = None
     st.session_state.reset_confirm = False
     st.session_state.step = 4
+    save_state()
 
 
 def reset_all():
+    clear_saved_state()
     for key in list(st.session_state.keys()):
         del st.session_state[key]
     init_session()
@@ -313,7 +364,6 @@ if st.session_state.step == 1:
             st.error("마니또 게임을 진행하려면 최소 2명 이상이어야 합니다.")
         else:
             st.session_state.num_players = num
-            # 5명 선택 시 지정된 기본 5인 이름으로 자동 설정
             if num == 5:
                 st.session_state.players = DEFAULT_PLAYERS.copy()
             else:
@@ -322,6 +372,7 @@ if st.session_state.step == 1:
                     base.append(f"소환사 {len(base) + 1}")
                 st.session_state.players = base
             st.session_state.step = 2
+            save_state()
             st.rerun()
 
 
@@ -360,6 +411,7 @@ elif st.session_state.step == 2:
         with col1:
             if st.button("⬅️ 이전"):
                 st.session_state.step = 1
+                save_state()
                 st.rerun()
         with col2:
             if st.button("다음 ➡️", type="primary"):
@@ -370,6 +422,7 @@ elif st.session_state.step == 2:
                 else:
                     st.session_state.players = input_names
                     st.session_state.step = 3
+                    save_state()
                     st.rerun()
 
 
@@ -406,6 +459,7 @@ elif st.session_state.step == 3:
         with col1:
             if st.button("⬅️ 이전"):
                 st.session_state.step = 2
+                save_state()
                 st.rerun()
         with col2:
             if st.button("게임 시작 🚀", type="primary"):
@@ -439,7 +493,6 @@ elif st.session_state.step == 4:
 
     st.progress(checked_count / total_players)
 
-    # 4-A. 누군가 자신의 카드를 뒤집어 보고 있는 상태
     if st.session_state.viewing_player is not None:
         me = st.session_state.viewing_player
         target = st.session_state.current_mapping[me]
@@ -460,9 +513,9 @@ elif st.session_state.step == 4:
             st.session_state.checked_players.add(me)
             st.session_state.viewing_player = None
             st.session_state.reset_confirm = False
+            save_state()
             st.rerun()
 
-    # 4-B. 참가자 목록에서 본인 이름을 선택하는 상태
     else:
         for player in st.session_state.players:
             already_checked = player in st.session_state.checked_players
@@ -480,7 +533,6 @@ elif st.session_state.step == 4:
 
         st.divider()
 
-        # 하단 좌(빨간 리셋) / 우(초록 확인 완료)
         all_checked = checked_count == total_players
 
         with st.container(key="bottom_actions"):
@@ -494,11 +546,9 @@ elif st.session_state.step == 4:
                 )
                 if st.button(reset_label, key="btn_reset"):
                     if st.session_state.reset_confirm:
-                        # 2번째 클릭: 현재 경기 마니또 재추첨 및 확인 상태 초기화
                         start_new_round(game_no)
                         st.rerun()
                     else:
-                        # 1번째 클릭: 실수 방지용 확인 대기
                         st.session_state.reset_confirm = True
                         st.rerun()
 
@@ -510,6 +560,7 @@ elif st.session_state.step == 4:
                 ):
                     st.session_state.reset_confirm = False
                     st.session_state.step = 5
+                    save_state()
                     st.rerun()
 
         if st.session_state.reset_confirm:
@@ -531,7 +582,8 @@ elif st.session_state.step == 5:
         <div class="ingame-box">
             <div class="ingame-title">⚔️ {game_no}경기 진행 중</div>
             <div class="ingame-sub">
-                경기가 끝난 후 아래 종료 버튼을 눌러<br>마니또 결과를 확인하세요.
+                경기가 끝난 후 아래 종료 버튼을 눌러<br>마니또 결과를 확인하세요.<br><br>
+                <span style="color:#94a3b8; font-size:0.82rem;">💾 진행 상태가 자동 저장됩니다 (화면이 꺼져도 유지)</span>
             </div>
         </div>
         """,
@@ -546,6 +598,7 @@ elif st.session_state.step == 5:
             }
         )
         st.session_state.step = 6
+        save_state()
         st.rerun()
 
 
@@ -580,6 +633,7 @@ elif st.session_state.step == 6:
     else:
         if st.button("🎉 최종 결과 보기", type="primary"):
             st.session_state.step = 7
+            save_state()
             st.rerun()
 
 
@@ -599,7 +653,6 @@ elif st.session_state.step == 7:
         unsafe_allow_html=True,
     )
 
-    # 1) 한눈에 보는 전체 경기 통합 표 (행: 참가자, 열: 1경기 ~ N경기)
     summary_rows = []
     for player in st.session_state.players:
         row = {"참가자": player}
@@ -610,7 +663,6 @@ elif st.session_state.step == 7:
     st.subheader("📊 전체 경기 요약표")
     st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
-    # 2) 경기별 상세 결과 (1경기 사람-상대방 형식)
     st.subheader("📑 경기별 상세 결과")
     for res in st.session_state.all_results:
         g_no = res["game"]
@@ -627,3 +679,13 @@ elif st.session_state.step == 7:
     if st.button("🔄 새 게임 시작하기", type="primary"):
         reset_all()
         st.rerun()
+
+
+# --- 진행 중 전체 초기화용 비상 메뉴 (STEP 4~6에서만 표시) ---
+if st.session_state.step in (4, 5, 6):
+    st.write("")
+    with st.expander("⚙️ 게임 중단 / 처음부터 다시 시작"):
+        st.caption("진행 중인 모든 경기 기록을 지우고 1단계로 돌아갑니다.")
+        if st.button("🗑️ 전체 기록 삭제 후 초기화"):
+            reset_all()
+            st.rerun()
