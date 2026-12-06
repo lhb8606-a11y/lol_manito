@@ -211,11 +211,27 @@ st.markdown(
 )
 
 
-# --- 완전순열(자기 자신 제외, 중복 없음) 마니또 생성 ---
-def generate_manito(players: list[str]) -> dict[str, str]:
+# --- 완전순열(자기 자신 제외 + 직전 경기 마니또 제외) 생성 ---
+def generate_manito(
+    players: list[str],
+    prev_mapping: dict[str, str] | None = None,
+) -> dict[str, str]:
     if len(players) < 2:
         return {players[0]: players[0]} if players else {}
+
     targets = players[:]
+    # 3명 이상이고 직전 경기 기록이 있을 때만 연속 중복 방지 적용
+    avoid_prev = bool(prev_mapping) and len(players) >= 3
+
+    for _ in range(10000):
+        random.shuffle(targets)
+        if all(
+            p != t and (not avoid_prev or prev_mapping.get(p) != t)
+            for p, t in zip(players, targets)
+        ):
+            return dict(zip(players, targets))
+
+    # 예외 상황 대비 기본 완전순열 폴백
     while True:
         random.shuffle(targets)
         if all(p != t for p, t in zip(players, targets)):
@@ -242,8 +258,15 @@ def init_session():
 
 
 def start_new_round(game_num: int):
+    # 직전 완료된 경기의 마니또 매핑 가져오기 (1경기면 None)
+    prev_mapping = None
+    if game_num > 1 and st.session_state.all_results:
+        prev_mapping = st.session_state.all_results[-1]["mapping"]
+
     st.session_state.current_game = game_num
-    st.session_state.current_mapping = generate_manito(st.session_state.players)
+    st.session_state.current_mapping = generate_manito(
+        st.session_state.players, prev_mapping=prev_mapping
+    )
     st.session_state.checked_players = set()
     st.session_state.viewing_player = None
     st.session_state.reset_confirm = False
