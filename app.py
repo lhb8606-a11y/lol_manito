@@ -207,32 +207,16 @@ def save_room(room_code: str, data: dict):
             os.remove(tmp_path)
 
 
-# --- 마니또 추첨 (본인 제외 + 맞마니또 방지 + 직전 경기 연속 방지) ---
-def generate_manito(
-    players: list[str],
-    prev_mapping: dict[str, str] | None = None,
-) -> dict[str, str]:
+# --- 마니또 추첨 (본인 제외 + 맞마니또 방지 / 2회 연속 중복 허용) ---
+def generate_manito(players: list[str]) -> dict[str, str]:
     n = len(players)
     if n < 2:
         return {players[0]: players[0]} if players else {}
 
     targets = players[:]
-    avoid_prev = bool(prev_mapping) and n >= 3
     avoid_mutual = n >= 3
 
-    # 1순위: 모든 조건 만족
-    for _ in range(10000):
-        random.shuffle(targets)
-        mapping = dict(zip(players, targets))
-        if all(
-            p != t
-            and (not avoid_mutual or mapping[t] != p)
-            and (not avoid_prev or prev_mapping.get(p) != t)
-            for p, t in mapping.items()
-        ):
-            return mapping
-
-    # 2순위 폴백: 맞마니또 방지만 유지
+    # 본인 제외 + 맞마니또(A↔B) 방지
     for _ in range(10000):
         random.shuffle(targets)
         mapping = dict(zip(players, targets))
@@ -242,7 +226,7 @@ def generate_manito(
         ):
             return mapping
 
-    # 3순위 폴백: 기본 완전순열 (2명일 때)
+    # 2명일 때 등 기본 완전순열 폴백
     while True:
         random.shuffle(targets)
         if all(p != t for p, t in zip(players, targets)):
@@ -327,7 +311,6 @@ if not st.session_state.room_code or not st.session_state.nickname:
                 if not room:
                     st.error("존재하지 않는 방 코드입니다. 방 코드를 다시 확인해주세요.")
                 else:
-                    # 이미 등록된 닉네임이면 재접속 허용 (게임 중 튕겨도 복구!)
                     if nick in room["players"]:
                         st.session_state.room_code = code
                         st.session_state.nickname = nick
@@ -335,7 +318,6 @@ if not st.session_state.room_code or not st.session_state.nickname:
                         st.query_params["nick"] = nick
                         st.rerun()
                     else:
-                        # 신규 입장
                         if room["phase"] != "lobby":
                             st.error("이미 게임이 진행 중입니다. 기존에 사용하던 닉네임을 정확히 입력해주세요.")
                         elif len(room["players"]) >= room["num_players"]:
@@ -365,7 +347,7 @@ if not st.session_state.room_code or not st.session_state.nickname:
         num_players = st.selectbox(
             "참가 인원 수",
             options=list(range(1, 11)),
-            index=3,  # 기본값 5명
+            index=4,  # 기본값 5명
             format_func=lambda x: f"{x}명",
         )
         total_games = st.selectbox(
@@ -390,7 +372,7 @@ if not st.session_state.room_code or not st.session_state.nickname:
                     "host_name": nick,
                     "num_players": num_players,
                     "total_games": total_games,
-                    "phase": "lobby",  # lobby, playing, round_result, finished
+                    "phase": "lobby",
                     "current_game": 1,
                     "players": [nick],
                     "ready_players": [],
@@ -430,7 +412,6 @@ else:
         players = room["players"]
         ready_players = room["ready_players"]
 
-        # 상단 방 코드 & 내 닉네임 배지
         role_icon = "👑" if is_host else "👤"
         st.markdown(
             f"""
@@ -459,7 +440,6 @@ else:
                 unsafe_allow_html=True,
             )
 
-            # 참가자 목록 및 준비 상태 표시
             for p in players:
                 is_r = p in ready_players
                 host_tag = " 👑" if p == room["host_name"] else ""
@@ -473,7 +453,6 @@ else:
                     unsafe_allow_html=True,
                 )
 
-            # 빈 자리 표시
             for _ in range(max(0, num_players - len(players))):
                 st.markdown(
                     '<div class="player-row" style="opacity:0.45;"><span>(입장 대기 중...)</span><span class="badge-wait">빈 자리</span></div>',
@@ -482,7 +461,6 @@ else:
 
             st.write("")
 
-            # 본인 준비 / 준비 취소 버튼
             i_am_ready = me in ready_players
             if i_am_ready:
                 if st.button("🔄 준비 취소", key="btn_unready_lobby"):
@@ -499,7 +477,6 @@ else:
                         save_room(code, latest)
                     st.rerun()
 
-            # 방장 전용: 전원 준비 시 게임 시작 버튼 활성화
             if is_host:
                 all_ready = (
                     len(players) == num_players and len(ready_players) == num_players
@@ -610,7 +587,6 @@ else:
 
             st.divider()
 
-            # 아직 남은 경기가 있을 때 -> 전원 준비 후 다음 경기 시작
             if game_no < total_games:
                 st.markdown(
                     f"**다음 경기 ({game_no + 1}경기) 준비 현황 ({len(ready_players)}/{num_players}명)**"
@@ -658,22 +634,14 @@ else:
                         key="btn_start_next",
                     ):
                         latest = load_room(code)
-                        prev_map = (
-                            latest["all_results"][-1]["mapping"]
-                            if latest["all_results"]
-                            else None
-                        )
                         latest["current_game"] += 1
-                        latest["current_mapping"] = generate_manito(
-                            latest["players"], prev_mapping=prev_map
-                        )
+                        latest["current_mapping"] = generate_manito(latest["players"])
                         latest["ready_players"] = []
                         latest["phase"] = "playing"
                         save_room(code, latest)
                         st.session_state.hide_card = False
                         st.rerun()
 
-            # 마지막 경기였을 때 -> 최종 결과 화면으로 이동
             else:
                 if is_host:
                     if st.button("🎉 최종 전체 결과 보기", type="primary", key="btn_to_finish"):
